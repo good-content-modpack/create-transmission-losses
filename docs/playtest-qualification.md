@@ -1,4 +1,4 @@
-# Better Create Kinetic Loss — playtest qualification (source inventory)
+# Create: Transmission Losses — playtest qualification (source inventory)
 
 **Status:** authoring/inventory only; no tests, builds, native server, full-pack run, or client session were executed for this document. The pack's build-69 candidate is a reference for later qualification, **not** evidence that these sources or tests are present in its staged binary. Compare source provenance and the exact installed JAR before attributing any result to this revision. The friends' shared-world playtest has not started.
 
