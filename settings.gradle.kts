@@ -8,4 +8,4 @@ pluginManagement {
     }
 }
 
-rootProject.name = "better-create-kinetic-loss"
+rootProject.name = "create-transmission-losses"
