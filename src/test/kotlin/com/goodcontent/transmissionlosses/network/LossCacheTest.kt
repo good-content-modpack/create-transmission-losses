@@ -56,6 +56,7 @@ class LossCacheTest {
         assertEquals(0.0, initialized.lossSu)
         assertEquals(0L, initialized.lastRecalcGameTime)
         assertEquals(true, initialized.dirty)
+        assertNull(LossCache.usableSnapshot(emptyId, 0L), "A dirty placeholder isn't a real scan")
     }
 
     @Test
@@ -69,6 +70,7 @@ class LossCacheTest {
 
         LossCache.markDirty(id)
         assertEquals(false, LossCache.shouldRecalc(id, 105L, force = false))
+        assertEquals(true, LossCache.shouldRecalc(id, 105L, force = true))
         assertEquals(false, LossCache.shouldRecalc(id, 110L, force = false))
         assertEquals(true, LossCache.shouldRecalc(id, 120L, force = false))
         assertEquals(true, LossCache.shouldRecalc(id, 120L, force = true))
@@ -92,6 +94,9 @@ class LossCacheTest {
         assertEquals(1L, LossCache.scanCount())
         assertEquals(1L, LossCache.cacheHitCount())
         assertEquals(100L, requireNotNull(cached).lastRecalcGameTime)
+        assertEquals(cached, LossCache.usableSnapshot(id, 1000L))
+        assertEquals(1L, LossCache.scanCount())
+        assertEquals(2L, LossCache.cacheHitCount())
     }
 
     @Test
@@ -104,6 +109,53 @@ class LossCacheTest {
 
         assertEquals(true, LossCache.shouldRecalc(id, 101L, force = false))
         assertNull(LossCache.usableSnapshot(id, 101L))
+    }
+
+    @Test
+    fun retiredAndUnloadedNetworksCannotRetainOrEvictAnotherLevelSnapshot() {
+        LossCache.bootstrap()
+        val firstLevel = Any()
+        val secondLevel = Any()
+        val other = NetworkId("minecraft:overworld", 1L, secondLevel)
+        val breakdown = TransmissionBreakdown(shaftBlocks = 1, rpm = 32f)
+        LossCache.set(other, 0L, breakdown)
+        for (pos in 1L..100L) {
+            val current = NetworkId("minecraft:overworld", pos, firstLevel)
+            LossCache.set(current, pos, breakdown)
+            assertEquals(2, LossCache.size())
+            LossCache.evict(current)
+            assertEquals(1, LossCache.size())
+        }
+        val closing = NetworkId("minecraft:overworld", 1L, firstLevel)
+        LossCache.set(closing, 100L, breakdown)
+        LossCache.evictScope(firstLevel)
+        assertNull(LossCache.snapshot(closing))
+        assertEquals(breakdown, LossCache.snapshot(other)?.breakdown)
+    }
+
+    @Test
+    fun disablingAndReenablingRepricesACleanNetworkUsingTheCapturedSettings() {
+        LossCache.bootstrap()
+        val id = NetworkId("minecraft:overworld", 88L)
+        val enabled = configFingerprint().copy(enabled = true, shaft = 2.0,
+            speedMode = com.goodcontent.transmissionlosses.config.TransmissionLossConfig.SpeedMode.NONE)
+        val disabled = enabled.copy(enabled = false)
+        val component = TransmissionComponent(TransmissionComponentKind.SHAFT, 64f)
+        val breakdown = TransmissionBreakdown(shaftBlocks = 1, rpm = 64f, components = listOf(component))
+
+        LossCache.set(id, 100L, breakdown, enabled)
+        assertEquals(2.0, LossCache.usableSnapshot(id, 100L, config = enabled)?.lossSu)
+        assertNull(LossCache.usableSnapshot(id, 100L, config = disabled))
+        LossCache.set(id, 100L, breakdown, disabled)
+        assertEquals(0.0, LossCache.usableSnapshot(id, 100L, config = disabled)?.lossSu)
+        assertEquals(0.0, NetworkScanner.computeLoss(breakdown.copy(components = emptyList()), disabled))
+        assertEquals(0.0, NetworkScanner.computeComponentLoss(breakdown, component.kind, disabled))
+        assertEquals(0.0, NetworkScanner.computeTypeLoss(1, 2.0, 64f, disabled))
+
+        val repriced = enabled.copy(shaft = 3.0)
+        assertNull(LossCache.usableSnapshot(id, 100L, config = repriced))
+        LossCache.set(id, 100L, breakdown, repriced)
+        assertEquals(3.0, LossCache.usableSnapshot(id, 100L, config = repriced)?.lossSu)
     }
 
     @Test

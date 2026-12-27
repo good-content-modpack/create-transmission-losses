@@ -77,7 +77,8 @@ object TransmissionLossConfig {
         largeCogwheel = builder.defineInRange("largeCogwheel", DEFAULT_LARGE_COGWHEEL, 0.0, 1000.0)
         gearbox = builder.defineInRange("gearbox", DEFAULT_GEARBOX, 0.0, 1000.0)
         beltSegment = builder.defineInRange("beltSegment", DEFAULT_BELT_SEGMENT, 0.0, 1000.0)
-        beltPulley = builder.defineInRange("beltPulley", DEFAULT_BELT_PULLEY, 0.0, 1000.0)
+        beltPulley = builder.comment("Reserved for count-only snapshots; live belt scans charge belt segments only.")
+            .defineInRange("beltPulley", DEFAULT_BELT_PULLEY, 0.0, 1000.0)
         chainDrive = builder.defineInRange("chainDrive", DEFAULT_CHAIN_DRIVE, 0.0, 1000.0)
         builder.pop()
 
@@ -99,14 +100,18 @@ object TransmissionLossConfig {
     fun beltPulleyValue(): Double = valueOrDefault(beltPulley, DEFAULT_BELT_PULLEY)
     fun chainDriveValue(): Double = valueOrDefault(chainDrive, DEFAULT_CHAIN_DRIVE)
 
-    fun speedMultiplier(rpm: Float): Double {
-        val normalized = kotlin.math.abs(rpm.toDouble()) / valueOrDefault(baseRpm, DEFAULT_BASE_RPM).coerceAtLeast(0.001)
-        val raw = when (valueOrDefault(speedMode, SpeedMode.LINEAR)) {
+    fun speedMultiplier(rpm: Float): Double = speedMultiplier(rpm, valueOrDefault(speedMode, SpeedMode.LINEAR),
+        valueOrDefault(baseRpm, DEFAULT_BASE_RPM), valueOrDefault(k, DEFAULT_K), valueOrDefault(maxMult, DEFAULT_MAX_MULT))
+
+    internal fun speedMultiplier(rpm: Float, mode: SpeedMode, base: Double, scaling: Double, cap: Double): Double {
+        if (!rpm.isFinite()) return 1.0
+        val normalized = kotlin.math.abs(rpm.toDouble()) / base.coerceAtLeast(0.001)
+        val raw = when (mode) {
             SpeedMode.NONE -> 1.0
-            SpeedMode.LINEAR -> 1.0 + valueOrDefault(k, DEFAULT_K) * normalized
-            SpeedMode.QUADRATIC -> 1.0 + valueOrDefault(k, DEFAULT_K) * normalized * normalized
+            SpeedMode.LINEAR -> 1.0 + scaling * normalized
+            SpeedMode.QUADRATIC -> 1.0 + scaling * normalized * normalized
         }
-        return raw.coerceAtMost(valueOrDefault(maxMult, DEFAULT_MAX_MULT))
+        return raw.coerceAtMost(cap)
     }
 
     enum class SpeedMode { NONE, LINEAR, QUADRATIC }

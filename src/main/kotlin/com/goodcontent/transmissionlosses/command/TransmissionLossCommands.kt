@@ -10,6 +10,7 @@ import net.minecraft.commands.Commands
 import net.minecraft.network.chat.Component
 import net.minecraft.server.level.ServerPlayer
 import net.minecraft.world.phys.BlockHitResult
+import net.minecraft.world.phys.HitResult
 import java.util.Locale
 
 object TransmissionLossCommands {
@@ -21,7 +22,7 @@ object TransmissionLossCommands {
                 .then(Commands.literal("debug").then(Commands.literal("here").executes { context ->
                     showNetworkDebug(context.source, force = false)
                 }))
-                .then(Commands.literal("recalc").then(Commands.literal("here").executes { context ->
+                .then(Commands.literal("recalc").requires { it.hasPermission(2) }.then(Commands.literal("here").executes { context ->
                     showNetworkDebug(context.source, force = true)
                 }))
                 .then(Commands.literal("profile").executes {
@@ -63,8 +64,8 @@ object TransmissionLossCommands {
     }
 
     private fun readLookedAtLoss(player: ServerPlayer, force: Boolean): CachedLoss? {
-        val hit = player.pick(20.0, 0f, false)
-        if (hit !is BlockHitResult) {
+        val hit = player.pick(20.0, 1f, false)
+        if (hit !is BlockHitResult || hit.type != HitResult.Type.BLOCK || !player.serverLevel().hasChunkAt(hit.blockPos)) {
             return null
         }
 
@@ -76,7 +77,7 @@ object TransmissionLossCommands {
         val breakdown = cached.breakdown
         return String.format(
             Locale.ROOT,
-            "Transmission loss %.2f SU @ %.1f rpm | shafts=%d encased=%d cogs=%d large=%d gearboxes=%d belts=%d pulleys=%d chains=%d",
+            "Transmission loss %.2f SU | peak %.1f rpm | shafts=%d encased=%d cogs=%d large=%d gearboxes=%d belts=%d chains=%d",
             cached.lossSu,
             breakdown.rpm,
             breakdown.shaftBlocks,
@@ -85,7 +86,6 @@ object TransmissionLossCommands {
             breakdown.largeCogwheels,
             breakdown.gearboxes,
             breakdown.beltSegments,
-            breakdown.beltPulleys,
             breakdown.chainDrives
         )
     }

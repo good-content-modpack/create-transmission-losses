@@ -6,31 +6,33 @@ import com.goodcontent.transmissionlosses.config.TransmissionLossConfig
  * Belts are counted as pulley-pair Manhattan span on purpose for stability across Create internals.
  */
 object NetworkScanner {
-    fun computeLoss(breakdown: TransmissionBreakdown): Double {
+    fun computeLoss(breakdown: TransmissionBreakdown, config: ConfigFingerprint = configFingerprint()): Double {
+        if (!config.enabled) return 0.0
         if (breakdown.components.isNotEmpty()) {
             return breakdown.components.sumOf { component ->
-                computeTypeLoss(1, component.kind.baseCost(), component.rpm)
+                computeTypeLoss(1, component.kind.baseCost(config), component.rpm, config)
             }
         }
-        val base = breakdown.shaftBlocks * TransmissionLossConfig.shaftValue() +
-            breakdown.encasedShaftBlocks * TransmissionLossConfig.encasedShaftValue() +
-            breakdown.cogwheels * TransmissionLossConfig.cogwheelValue() +
-            breakdown.largeCogwheels * TransmissionLossConfig.largeCogwheelValue() +
-            breakdown.gearboxes * TransmissionLossConfig.gearboxValue() +
-            breakdown.beltSegments * TransmissionLossConfig.beltSegmentValue() +
-            breakdown.beltPulleys * TransmissionLossConfig.beltPulleyValue() +
-            breakdown.chainDrives * TransmissionLossConfig.chainDriveValue()
-        return base * TransmissionLossConfig.speedMultiplier(breakdown.rpm)
+        val base = breakdown.shaftBlocks * config.shaft +
+            breakdown.encasedShaftBlocks * config.encasedShaft +
+            breakdown.cogwheels * config.cogwheel +
+            breakdown.largeCogwheels * config.largeCogwheel +
+            breakdown.gearboxes * config.gearbox +
+            breakdown.beltSegments * config.beltSegment +
+            breakdown.beltPulleys * config.beltPulley +
+            breakdown.chainDrives * config.chainDrive
+        return computeTypeLoss(1, base, breakdown.rpm, config)
     }
 
-    fun computeTypeLoss(count: Int, baseCost: Double, rpm: Float): Double {
-        if (count <= 0 || baseCost <= 0.0) return 0.0
-        return count * baseCost * TransmissionLossConfig.speedMultiplier(rpm)
+    fun computeTypeLoss(count: Int, baseCost: Double, rpm: Float, config: ConfigFingerprint = configFingerprint()): Double {
+        if (!config.enabled || count <= 0 || baseCost <= 0.0) return 0.0
+        return count * baseCost * TransmissionLossConfig.speedMultiplier(rpm, config.speedMode, config.baseRpm, config.k, config.maxMult)
     }
 
-    fun computeComponentLoss(breakdown: TransmissionBreakdown, kind: TransmissionComponentKind): Double =
-        breakdown.components.filter { it.kind == kind }
-            .sumOf { component -> computeTypeLoss(1, kind.baseCost(), component.rpm) }
+    fun computeComponentLoss(breakdown: TransmissionBreakdown, kind: TransmissionComponentKind,
+                             config: ConfigFingerprint = configFingerprint()): Double =
+        breakdown.components.asSequence().filter { it.kind == kind }
+            .sumOf { component -> computeTypeLoss(1, kind.baseCost(config), component.rpm, config) }
 }
 
 enum class TransmissionComponentKind {
@@ -42,14 +44,14 @@ enum class TransmissionComponentKind {
     BELT,
     CHAIN_DRIVE;
 
-    fun baseCost(): Double = when (this) {
-        SHAFT -> TransmissionLossConfig.shaftValue()
-        ENCASED_SHAFT -> TransmissionLossConfig.encasedShaftValue()
-        COGWHEEL -> TransmissionLossConfig.cogwheelValue()
-        LARGE_COGWHEEL -> TransmissionLossConfig.largeCogwheelValue()
-        GEARBOX -> TransmissionLossConfig.gearboxValue()
-        BELT -> TransmissionLossConfig.beltSegmentValue()
-        CHAIN_DRIVE -> TransmissionLossConfig.chainDriveValue()
+    internal fun baseCost(config: ConfigFingerprint): Double = when (this) {
+        SHAFT -> config.shaft
+        ENCASED_SHAFT -> config.encasedShaft
+        COGWHEEL -> config.cogwheel
+        LARGE_COGWHEEL -> config.largeCogwheel
+        GEARBOX -> config.gearbox
+        BELT -> config.beltSegment
+        CHAIN_DRIVE -> config.chainDrive
     }
 }
 

@@ -8,7 +8,9 @@ import com.goodcontent.transmissionlosses.network.NetworkRuntimeBridge
 import net.minecraft.commands.CommandSourceStack
 import net.minecraftforge.common.MinecraftForge
 import net.minecraftforge.event.RegisterCommandsEvent
+import net.minecraftforge.event.level.LevelEvent
 import net.minecraftforge.event.server.ServerStoppedEvent
+import net.minecraft.world.level.Level
 import net.minecraftforge.event.TickEvent
 import net.minecraftforge.fml.event.lifecycle.FMLCommonSetupEvent
 import net.minecraftforge.fml.javafmlmod.FMLJavaModLoadingContext
@@ -38,6 +40,11 @@ class TransmissionLossMod {
     @SubscribeEvent
     fun onRegisterCommands(event: RegisterCommandsEvent) {
         register(event.dispatcher)
+    }
+
+    @SubscribeEvent
+    fun onLevelUnload(event: LevelEvent.Unload) {
+        (event.level as? Level)?.let(NetworkRuntimeBridge::unload)
     }
 
     @SubscribeEvent

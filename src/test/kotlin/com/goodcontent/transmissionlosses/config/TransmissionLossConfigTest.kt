@@ -23,6 +23,9 @@ class TransmissionLossConfigTest {
         assertEquals(17, TransmissionLossConfig.valueOrDefault(null, 17))
         assertEquals(2.0, TransmissionLossConfig.speedMultiplier(64f), 1e-9)
         assertEquals(3.0, TransmissionLossConfig.speedMultiplier(1234f), 1e-9)
+        for (invalid in listOf(Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY)) {
+            assertEquals(1.0, TransmissionLossConfig.speedMultiplier(invalid))
+        }
     }
 
     @Test

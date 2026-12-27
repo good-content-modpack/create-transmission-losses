@@ -17,25 +17,29 @@ object LossCache {
 
     fun markDirty(networkId: NetworkId) {
         cache.compute(networkId) { _, current ->
-            (current ?: CachedLoss()).copy(dirty = true)
+            if (current == null) CachedLoss(dirty = true, immediateRefresh = true) else current.copy(dirty = true)
         }
     }
 
-    /** Topology and speed changes must take effect on the next network calculation. */
+    /** Speed changes must take effect on the next network calculation. Topology retires the old ID. */
     fun invalidate(networkId: NetworkId) {
         cache.compute(networkId) { _, current ->
             (current ?: CachedLoss()).copy(dirty = true, immediateRefresh = true)
         }
     }
 
-    fun set(networkId: NetworkId, gameTime: Long, breakdown: TransmissionBreakdown) {
+    fun evict(networkId: NetworkId) { cache.remove(networkId) }
+
+    fun evictScope(scope: Any) { cache.keys.removeIf { it.scope === scope } }
+
+    fun set(networkId: NetworkId, gameTime: Long, breakdown: TransmissionBreakdown, config: ConfigFingerprint = configFingerprint()) {
         cache[networkId] = CachedLoss(
-            lossSu = NetworkScanner.computeLoss(breakdown),
+            lossSu = NetworkScanner.computeLoss(breakdown, config),
             breakdown = breakdown,
             lastRecalcGameTime = gameTime,
             dirty = false,
             immediateRefresh = false,
-            configFingerprint = configFingerprint()
+            configFingerprint = config
         )
     }
 
@@ -61,9 +65,10 @@ object LossCache {
         else -> gameTime - entry.lastRecalcGameTime >= TransmissionLossConfig.recalcCooldownTicksValue()
     }
 
-    fun usableSnapshot(networkId: NetworkId, gameTime: Long, force: Boolean = false): CachedLoss? {
+    fun usableSnapshot(networkId: NetworkId, gameTime: Long, force: Boolean = false,
+                       config: ConfigFingerprint = configFingerprint()): CachedLoss? {
         val cached = cache[networkId] ?: return null
-        if (shouldRecalc(networkId, gameTime, force)) return null
+        if (requiresRecalculation(cached, gameTime, force, config)) return null
         cacheHits.incrementAndGet()
         return cached
     }
@@ -101,7 +106,7 @@ data class ConfigFingerprint(
     val chainDrive: Double
 )
 
-private fun configFingerprint() = ConfigFingerprint(
+internal fun configFingerprint() = ConfigFingerprint(
     TransmissionLossConfig.valueOrDefault(TransmissionLossConfig.enabled, true),
     TransmissionLossConfig.includeEncasedShaftsValue(),
     TransmissionLossConfig.valueOrDefault(TransmissionLossConfig.speedMode, TransmissionLossConfig.SpeedMode.LINEAR),
@@ -115,5 +120,6 @@ private fun configFingerprint() = ConfigFingerprint(
 
 data class NetworkId(
     val dimension: String,
-    val canonicalPosLong: Long
+    val canonicalPosLong: Long,
+    internal val scope: Any? = null,
 )

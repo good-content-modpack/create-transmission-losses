@@ -29,6 +29,10 @@ class LossObservationTest {
         assertEquals(false, LossObservation.isLossOverloaded(0f, 20f, 0f, 20f))
         assertEquals(false, LossObservation.isLossOverloaded(101f, 20f, 100f, 121f))
         assertEquals(false, LossObservation.isLossOverloaded(90f, 10f, 100f, 100f))
+        assertEquals(false, LossObservation.isLossOverloaded(90f, 5f, 100f, 110f))
+        assertEquals(false, LossObservation.isLossOverloaded(90f, 20f, 100f, 100f))
+        assertEquals(false, LossObservation.isLossOverloaded(90f, 20f, 100f, 130f))
+        assertEquals(false, LossObservation.isLossOverloaded(90f, Float.POSITIVE_INFINITY, 100f, Float.POSITIVE_INFINITY))
     }
 
     @Test

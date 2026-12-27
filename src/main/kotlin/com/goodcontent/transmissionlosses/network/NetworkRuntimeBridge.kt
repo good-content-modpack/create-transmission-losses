@@ -1,10 +1,10 @@
 package com.goodcontent.transmissionlosses.network
 
-import com.goodcontent.transmissionlosses.config.TransmissionLossConfig
 import com.goodcontent.transmissionlosses.TransmissionLossMod
 import com.goodcontent.transmissionlosses.diagnostics.PlaytestLog
 import com.simibubi.create.content.kinetics.KineticNetwork
 import com.simibubi.create.content.kinetics.base.KineticBlockEntity
+import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraftforge.registries.ForgeRegistries
 import java.util.Collections
@@ -26,23 +26,25 @@ object NetworkRuntimeBridge {
     }
 
     fun computeBlockLoss(state: BlockState, rpm: Float): Double {
-        val baseCost = blockBaseLoss(state)
-        if (baseCost <= 0.0) return 0.0
-        return baseCost * TransmissionLossConfig.speedMultiplier(rpm)
+        val config = configFingerprint()
+        if (!config.enabled) return 0.0
+        val kind = blockKind(state, config.includeEncased) ?: return 0.0
+        return NetworkScanner.computeTypeLoss(1, TransmissionComponentKind.valueOf(kind.name).baseCost(config), rpm, config)
     }
 
-    fun summarizeBlockLoss(blockEntity: KineticBlockEntity, state: BlockState, rpm: Float): BlockLossSummary? {
-        val kind = blockKind(state) ?: return null
-        val baseCost = blockBaseLoss(kind)
-        if (baseCost <= 0.0) return null
+    fun summarizeBlockLoss(blockEntity: KineticBlockEntity, state: BlockState): BlockLossSummary? {
+        val config = configFingerprint()
+        if (!config.enabled) return null
+        val kind = blockKind(state, config.includeEncased) ?: return null
+        val componentKind = TransmissionComponentKind.valueOf(kind.name)
+        val rpm = blockEntity.theoreticalSpeed
+        val individualLoss = NetworkScanner.computeTypeLoss(1, componentKind.baseCost(config), rpm, config)
+        if (individualLoss <= 0.0) return null
 
-        val individualLoss = NetworkScanner.computeTypeLoss(1, baseCost, rpm)
-        val cached = cachedLossFromBlockEntity(blockEntity)
+        val cached = cachedLossFromBlockEntity(blockEntity, config)
         val count = cached?.breakdown?.count(kind) ?: 1
-        val networkTypeLoss = cached?.let {
-            NetworkScanner.computeComponentLoss(it.breakdown, TransmissionComponentKind.valueOf(kind.name))
-        }
-            ?: NetworkScanner.computeTypeLoss(count, baseCost, rpm)
+        val networkTypeLoss = cached?.let { NetworkScanner.computeComponentLoss(it.breakdown, componentKind, config) }
+            ?: individualLoss
 
         return BlockLossSummary(
             individualLoss = individualLoss,
@@ -61,14 +63,17 @@ object NetworkRuntimeBridge {
     }
 
     fun refreshLoss(network: KineticNetwork, force: Boolean = false): CachedLoss? {
-        cachedLoss(network, force)?.let { return it }
-        val sample = sampleNetwork(network) ?: return null
+        val config = configFingerprint()
+        cachedLoss(network, force, config)?.let { return it }
+        val sample = sampleNetwork(network, config.includeEncased) ?: run { invalidateTopology(network); return null }
         LossCache.recordScan()
-        bindings[network] = NetworkBinding(sample.id, sample.level)
+        bindings.put(network, NetworkBinding(sample.id, sample.level))?.let { old ->
+            if (old.id != sample.id) LossCache.evict(old.id)
+        }
         val log = TransmissionLossMod.PLAYTEST
         val observing = log.enabled("network")
         val previous = if (observing) LossCache.snapshot(sample.id) else null
-        LossCache.set(sample.id, sample.gameTime, sample.breakdown)
+        LossCache.set(sample.id, sample.gameTime, sample.breakdown, config)
         val published = LossCache.snapshot(sample.id)
         if (observing && published != null) {
             log.debug("network", "network.scan", PlaytestLog.Context.server(sample.id.dimension, sample.gameTime),
@@ -108,7 +113,12 @@ object NetworkRuntimeBridge {
         refreshLoss(blockEntity.getOrCreateNetwork(), force)
 
     fun invalidateTopology(network: KineticNetwork) {
-        bindings.remove(network)?.let { LossCache.invalidate(it.id) }
+        bindings.remove(network)?.let { LossCache.evict(it.id) }
+    }
+
+    fun unload(level: Level) {
+        synchronized(bindings) { bindings.entries.removeIf { it.value.level === level } }
+        LossCache.evictScope(level)
     }
 
     fun invalidateSpeed(blockEntity: KineticBlockEntity) {
@@ -116,15 +126,15 @@ object NetworkRuntimeBridge {
         bindings[blockEntity.getOrCreateNetwork()]?.let { LossCache.invalidate(it.id) }
     }
 
-    private fun cachedLossFromBlockEntity(blockEntity: KineticBlockEntity): CachedLoss? =
-        if (!blockEntity.hasNetwork()) null else cachedLoss(blockEntity.getOrCreateNetwork(), force = false)
+    private fun cachedLossFromBlockEntity(blockEntity: KineticBlockEntity, config: ConfigFingerprint): CachedLoss? =
+        if (!blockEntity.hasNetwork()) null else cachedLoss(blockEntity.getOrCreateNetwork(), force = false, config = config)
 
-    private fun cachedLoss(network: KineticNetwork, force: Boolean): CachedLoss? {
+    private fun cachedLoss(network: KineticNetwork, force: Boolean, config: ConfigFingerprint): CachedLoss? {
         val binding = bindings[network] ?: return null
-        return LossCache.usableSnapshot(binding.id, binding.level.gameTime, force)
+        return LossCache.usableSnapshot(binding.id, binding.level.gameTime, force, config)
     }
 
-    private fun sampleNetwork(network: KineticNetwork): NetworkSample? {
+    private fun sampleNetwork(network: KineticNetwork, includeEncased: Boolean): NetworkSample? {
         val members = networkMembers(network)
         if (members.isEmpty()) return null
 
@@ -142,17 +152,20 @@ object NetworkRuntimeBridge {
         val tally = BreakdownTally()
 
         members.forEach { member ->
+            // Create's getActualStressOf uses theoretical speed, including stalled networks.
+            val rpm = member.theoreticalSpeed
             member.level?.let { level ->
                 if (sampleLevel == null) sampleLevel = level
                 gameTime = maxOf(gameTime, level.gameTime)
-                countTransmissionBlock(level.getBlockState(member.blockPos), member.speed, tally)
+                val kind = blockKind(level.getBlockState(member.blockPos), includeEncased)
+                countTransmissionBlock(kind, rpm, tally)
             }
-            maxRpm = maxOf(maxRpm, abs(member.speed))
+            if (rpm.isFinite()) maxRpm = maxOf(maxRpm, abs(rpm))
         }
 
         val level = sampleLevel ?: return null
         return NetworkSample(
-            id = NetworkId(dimension, canonicalPos),
+            id = NetworkId(dimension, canonicalPos, level),
             gameTime = gameTime,
             breakdown = tally.toBreakdown(maxRpm),
             level = level
@@ -160,7 +173,7 @@ object NetworkRuntimeBridge {
     }
 
     private fun networkMembers(network: KineticNetwork): Set<KineticBlockEntity> =
-        (network.members.keys + network.sources.keys).toSet()
+        network.members.keys + network.sources.keys
 
     internal fun selectNetworkId(members: Collection<NetworkMemberIdentity>): NetworkId? {
         val canonicalPos = members.minOfOrNull(NetworkMemberIdentity::blockPos) ?: return null
@@ -171,8 +184,8 @@ object NetworkRuntimeBridge {
 
     internal data class NetworkMemberIdentity(val dimension: String?, val blockPos: Long)
 
-    private fun countTransmissionBlock(state: BlockState, rpm: Float, tally: BreakdownTally) {
-        when (blockKind(state)) {
+    private fun countTransmissionBlock(kind: TransmissionBlockKind?, rpm: Float, tally: BreakdownTally) {
+        when (kind) {
             TransmissionBlockKind.GEARBOX -> { tally.gearboxes += 1; tally.components += TransmissionComponent(TransmissionComponentKind.GEARBOX, rpm) }
             TransmissionBlockKind.LARGE_COGWHEEL -> { tally.largeCogwheels += 1; tally.components += TransmissionComponent(TransmissionComponentKind.LARGE_COGWHEEL, rpm) }
             TransmissionBlockKind.COGWHEEL -> { tally.cogwheels += 1; tally.components += TransmissionComponent(TransmissionComponentKind.COGWHEEL, rpm) }
@@ -184,23 +197,7 @@ object NetworkRuntimeBridge {
         }
     }
 
-    private fun blockBaseLoss(state: BlockState): Double {
-        return blockKind(state)?.let(::blockBaseLoss) ?: 0.0
-    }
-
-    private fun blockBaseLoss(kind: TransmissionBlockKind): Double {
-        return when (kind) {
-            TransmissionBlockKind.GEARBOX -> TransmissionLossConfig.gearboxValue()
-            TransmissionBlockKind.LARGE_COGWHEEL -> TransmissionLossConfig.largeCogwheelValue()
-            TransmissionBlockKind.COGWHEEL -> TransmissionLossConfig.cogwheelValue()
-            TransmissionBlockKind.BELT -> TransmissionLossConfig.beltSegmentValue()
-            TransmissionBlockKind.ENCASED_SHAFT -> TransmissionLossConfig.encasedShaftValue()
-            TransmissionBlockKind.CHAIN_DRIVE -> TransmissionLossConfig.chainDriveValue()
-            TransmissionBlockKind.SHAFT -> TransmissionLossConfig.shaftValue()
-        }
-    }
-
-    private fun blockKind(state: BlockState): TransmissionBlockKind? {
+    private fun blockKind(state: BlockState, includeEncased: Boolean): TransmissionBlockKind? {
         val key = ForgeRegistries.BLOCKS.getKey(state.block) ?: return null
         if (key.namespace != "create") return null
 
@@ -209,7 +206,7 @@ object NetworkRuntimeBridge {
             key.path == "large_cogwheel" || key.path.endsWith("_large_cogwheel") -> TransmissionBlockKind.LARGE_COGWHEEL
             key.path == "cogwheel" || key.path.endsWith("_cogwheel") -> TransmissionBlockKind.COGWHEEL
             key.path == "belt" -> TransmissionBlockKind.BELT
-            key.path.contains("encased_shaft") && TransmissionLossConfig.includeEncasedShaftsValue() -> TransmissionBlockKind.ENCASED_SHAFT
+            key.path.contains("encased_shaft") && includeEncased -> TransmissionBlockKind.ENCASED_SHAFT
             key.path.contains("chain_drive") || key.path.contains("chain_gearshift") -> TransmissionBlockKind.CHAIN_DRIVE
             key.path == "shaft" || key.path.endsWith("_shaft") -> TransmissionBlockKind.SHAFT
             else -> null

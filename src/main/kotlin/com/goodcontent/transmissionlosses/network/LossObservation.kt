@@ -12,8 +12,8 @@ internal object LossObservation {
     }
 
     fun isLossOverloaded(baseStress: Float, loss: Float, capacity: Float, committedStress: Float): Boolean =
-        baseStress.isFinite() && loss > 0f && capacity > 0f &&
-            baseStress <= capacity && committedStress > capacity
+        baseStress.isFinite() && loss.isFinite() && loss > 0f && capacity.isFinite() && capacity > 0f &&
+            committedStress.isFinite() && baseStress + loss == committedStress && baseStress <= capacity && committedStress > capacity
 
     /** Called at Create's committed sync boundary, not at calculateStress admission. */
     fun overloadTransition(previous: Boolean, current: Boolean): String? = when {
