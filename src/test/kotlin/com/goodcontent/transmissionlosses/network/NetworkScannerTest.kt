@@ -34,6 +34,18 @@ class NetworkScannerTest {
         val multiplier = (1.0 + 0.5 * normalized).coerceAtMost(3.0)
 
         assertEquals(expectedBase * multiplier, NetworkScanner.computeLoss(breakdown), 1e-9)
+        val byKind = TransmissionComponentKind.entries.sumOf { NetworkScanner.computeComponentLoss(breakdown, it) }
+        assertEquals(expectedBase * multiplier, byKind, 1e-9)
+    }
+
+    @Test
+    fun invalidCountsCannotCancelLegitimateLossAndValidBeltTermsStillSum() {
+        val breakdown = TransmissionBreakdown(shaftBlocks = -100, cogwheels = 1, beltSegments = -8, beltPulleys = 2, rpm = 32f)
+        val cog = NetworkScanner.computeTypeLoss(1, TransmissionLossConfig.cogwheelValue(), 32f)
+        val belt = NetworkScanner.computeTypeLoss(2, TransmissionLossConfig.beltPulleyValue(), 32f)
+        assertEquals(0.0, NetworkScanner.computeComponentLoss(breakdown, TransmissionComponentKind.SHAFT))
+        assertEquals(belt, NetworkScanner.computeComponentLoss(breakdown, TransmissionComponentKind.BELT), 1e-9)
+        assertEquals(cog + belt, NetworkScanner.computeLoss(breakdown), 1e-9)
     }
 
     @Test

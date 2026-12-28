@@ -1,5 +1,8 @@
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-import java.util.zip.ZipFile
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.jar.JarFile
 
 plugins {
     id("net.minecraftforge.gradle") version "6.0.54"
@@ -121,16 +124,55 @@ tasks.processResources {
 apply(from = "gradle/native-gametest-fixture.gradle")
 
 tasks.named<Jar>("jar") {
+    destinationDirectory.set(layout.buildDirectory.dir("dev-libs"))
+    archiveClassifier.set("dev")
     finalizedBy("reobfJar")
 }
 
-val stageRuntimeJar by tasks.registering(Copy::class) {
+fun verifyMixinArtifact(runtimeJar: File) {
+    val configName = "transmission_losses.mixins.json"
+    JarFile(runtimeJar).use { jar ->
+        val manifest = jar.manifest?.mainAttributes?.getValue("MixinConfigs")?.split(',')?.map(String::trim).orEmpty()
+        check(configName in manifest) { "Runtime manifest does not register $configName" }
+        val config = jar.getJarEntry(configName) ?: error("Runtime JAR is missing $configName")
+        val data = jar.getInputStream(config).reader().use(JsonSlurper()::parse) as? Map<*, *> ?: error("Invalid $configName")
+        check("refmap" !in data) { "Runtime mixin config still declares a refmap" }
+        check(jar.entries().asSequence().none { it.name.endsWith(".refmap.json") }) { "Runtime JAR unexpectedly packages a refmap" }
+        val expectedPackage = "com.goodcontent.transmissionlosses.mixin"
+        val common = listOf("StressCalculatorMixin", "NetworkDirtyMixin", "KineticSpeedMixin")
+        val client = listOf("OverlayMixin")
+        check(data["package"] == expectedPackage && data["mixins"] == common && data["client"] == client) {
+            "Unexpected transmission runtime mixin population"
+        }
+        for (entry in common + client) check(jar.getJarEntry(expectedPackage.replace('.', '/') + "/$entry.class") != null) {
+            "Missing runtime mixin class: $entry"
+        }
+    }
+}
+
+val stageRuntimeJar by tasks.registering {
     group = "build"
-    description = "Stages the reobfuscated runtime jar into build/libs using the canonical release filename."
-    dependsOn(tasks.named("reobfJar"))
-    from(layout.buildDirectory.file("reobfJar/output.jar"))
-    into(layout.buildDirectory.dir("libs"))
-    rename { "${base.archivesName.get()}-$version.jar" }
+    description = "Stages the successful in-place ForgeGradle reobfuscation to the canonical runtime path."
+    val reobf = tasks.named<net.minecraftforge.gradle.userdev.tasks.RenameJarInPlace>("reobfJar")
+    val remapped = reobf.flatMap { it.input }
+    val canonical = layout.buildDirectory.file("libs/${base.archivesName.get()}-$version.jar")
+    dependsOn(reobf)
+    inputs.file(remapped).withPropertyName("reobfuscatedJar")
+    outputs.file(canonical)
+    outputs.upToDateWhen { false }
+    doLast {
+        check(reobf.get().state.didWork && reobf.get().state.failure == null) { "Expected a successful in-place reobfJar producer" }
+        val source = remapped.get().asFile.toPath()
+        verifyMixinArtifact(source.toFile())
+        val target = canonical.get().asFile.toPath()
+        Files.createDirectories(target.parent)
+        val scratch = Files.createTempFile(target.parent, ".transmission-stage-", ".jar")
+        try {
+            Files.copy(source, scratch, StandardCopyOption.REPLACE_EXISTING)
+            check(Files.mismatch(source, scratch) == -1L) { "Staged runtime differs from reobfJar output" }
+            Files.move(scratch, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally { Files.deleteIfExists(scratch) }
+    }
 }
 
 val verifyRuntimeMixinMetadata by tasks.registering {
@@ -139,15 +181,7 @@ val verifyRuntimeMixinMetadata by tasks.registering {
     dependsOn(stageRuntimeJar)
     doLast {
         val runtimeJar = layout.buildDirectory.file("libs/${base.archivesName.get()}-$version.jar").get().asFile
-        ZipFile(runtimeJar).use { zip ->
-            val config = zip.getEntry("transmission_losses.mixins.json")
-                ?: error("Runtime JAR is missing transmission_losses.mixins.json")
-            val configText = zip.getInputStream(config).bufferedReader().use { it.readText() }
-            check(!configText.contains("\"refmap\"")) { "Runtime mixin config still declares a refmap" }
-            check(zip.entries().asSequence().none { it.name.endsWith(".refmap.json") }) {
-                "Runtime JAR unexpectedly packages a refmap"
-            }
-        }
+        verifyMixinArtifact(runtimeJar)
     }
 }
 
@@ -174,8 +208,33 @@ jacoco {
     toolVersion = "0.8.12"
 }
 
-tasks.jacocoTestReport {
+val requiredCoverageClasses = listOf(
+    "com.goodcontent.transmissionlosses.network.NetworkScanner",
+    "com.goodcontent.transmissionlosses.network.LossCache",
+    "com.goodcontent.transmissionlosses.network.CachedLoss",
+    "com.goodcontent.transmissionlosses.network.NetworkId",
+    "com.goodcontent.transmissionlosses.network.TransmissionBreakdown"
+)
+val verifyCoverageInputs by tasks.registering {
     dependsOn(tasks.test)
+    doLast {
+        val completed = tasks.test.get()
+        val state = completed.state
+        check(state.failure == null && (state.didWork || state.skipMessage in setOf("UP-TO-DATE", "FROM-CACHE"))) {
+            "Coverage requires an executed or input-identical cached test"
+        }
+        val data = completed.extensions.getByType<org.gradle.testing.jacoco.plugins.JacocoTaskExtension>().destinationFile
+        check(data != null && data.isFile && data.length() > 0L) { "Missing execution data from test" }
+        val compiled = sourceSets.main.get().output.classesDirs.files
+        for (name in requiredCoverageClasses) {
+            val path = name.replace('.', '/') + ".class"
+            check(compiled.count { it.resolve(path).isFile } == 1) { "Missing or ambiguous coverage target: $name" }
+        }
+    }
+}
+
+tasks.jacocoTestReport {
+    dependsOn(tasks.test, verifyCoverageInputs)
     reports {
         xml.required.set(true)
         html.required.set(true)
@@ -184,17 +243,11 @@ tasks.jacocoTestReport {
 }
 
 tasks.jacocoTestCoverageVerification {
-    dependsOn(tasks.test)
+    dependsOn(tasks.test, verifyCoverageInputs)
     violationRules {
         rule {
             element = "CLASS"
-            includes = listOf(
-                "com.goodcontent.transmissionlosses.network.NetworkScanner",
-                "com.goodcontent.transmissionlosses.network.LossCache",
-                "com.goodcontent.transmissionlosses.network.CachedLoss",
-                "com.goodcontent.transmissionlosses.network.NetworkId",
-                "com.goodcontent.transmissionlosses.network.TransmissionBreakdown"
-            )
+            includes = requiredCoverageClasses
             limit {
                 counter = "LINE"
                 value = "COVEREDRATIO"

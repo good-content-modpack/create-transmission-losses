@@ -66,6 +66,6 @@ class TransmissionLossMod {
 
     companion object {
         const val MOD_ID = "transmission_losses"
-        @JvmField val PLAYTEST = PlaytestLog(MOD_ID)
+        @JvmField val PLAYTEST = PlaytestLog(MOD_ID, PlaytestLog.Focus.POSITION, "network")
     }
 }

@@ -4,6 +4,7 @@ import com.goodcontent.transmissionlosses.TransmissionLossMod
 import com.goodcontent.transmissionlosses.diagnostics.PlaytestLog
 import com.simibubi.create.content.kinetics.KineticNetwork
 import com.simibubi.create.content.kinetics.base.KineticBlockEntity
+import net.minecraft.network.chat.Component
 import net.minecraft.world.level.Level
 import net.minecraft.world.level.block.state.BlockState
 import net.minecraftforge.registries.ForgeRegistries
@@ -14,12 +15,8 @@ import kotlin.math.abs
 object NetworkRuntimeBridge {
     private data class NetworkBinding(val id: NetworkId, val level: net.minecraft.world.level.Level)
     private val bindings = Collections.synchronizedMap(IdentityHashMap<KineticNetwork, NetworkBinding>())
-    data class BlockLossSummary(
-        val individualLoss: Double,
-        val networkTypeLoss: Double,
-        val networkTypeCount: Int,
-        val networkTypeLabel: String
-    )
+    data class BlockLossSummary(val individualLoss: Double, val network: NetworkTypeLoss?)
+    data class NetworkTypeLoss(val su: Double, val count: Int, val kind: TransmissionComponentKind)
 
     fun bootstrap() {
         bindings.clear()
@@ -41,25 +38,29 @@ object NetworkRuntimeBridge {
         val individualLoss = NetworkScanner.computeTypeLoss(1, componentKind.baseCost(config), rpm, config)
         if (individualLoss <= 0.0) return null
 
-        val cached = cachedLossFromBlockEntity(blockEntity, config)
-        val count = cached?.breakdown?.count(kind) ?: 1
-        val networkTypeLoss = cached?.let { NetworkScanner.computeComponentLoss(it.breakdown, componentKind, config) }
-            ?: individualLoss
+        val cached = if (blockEntity.level?.isClientSide == false) cachedLossFromBlockEntity(blockEntity, config) else null
+        return BlockLossSummary(individualLoss, networkTypeLoss(cached?.breakdown, componentKind, config))
+    }
 
-        return BlockLossSummary(
-            individualLoss = individualLoss,
-            networkTypeLoss = networkTypeLoss,
-            networkTypeCount = count,
-            networkTypeLabel = kind.label(count)
-        )
+    internal fun networkTypeLoss(breakdown: TransmissionBreakdown?, kind: TransmissionComponentKind,
+                                 config: ConfigFingerprint): NetworkTypeLoss? {
+        if (breakdown == null) return null
+        val count = breakdown.count(kind)
+        return NetworkTypeLoss(NetworkScanner.computeComponentLoss(breakdown, kind, config), count, kind)
+    }
+
+    fun networkDetail(network: NetworkTypeLoss): Component {
+        val kind = TransmissionBlockKind.valueOf(network.kind.name)
+        return Component.translatableWithFallback("tooltip.transmission_losses.network", "across %1\$s %2\$s on network",
+            network.count, kind.label(network.count))
     }
 
     fun resolveNetworkId(network: KineticNetwork): NetworkId? {
-        val members = networkMembers(network)
-        if (members.isEmpty()) return null
-        return selectNetworkId(members.map {
-            NetworkMemberIdentity(it.level?.dimension()?.location()?.toString(), it.blockPos.asLong())
-        })
+        val selection = NetworkIdentityAccumulator()
+        networkMembers(network).forEach { member ->
+            member.level?.let { selection.add(it.dimension().location().toString(), member.blockPos.asLong(), it) }
+        }
+        return selection.id()
     }
 
     fun refreshLoss(network: KineticNetwork, force: Boolean = false): CachedLoss? {
@@ -75,15 +76,7 @@ object NetworkRuntimeBridge {
         val previous = if (observing) LossCache.snapshot(sample.id) else null
         LossCache.set(sample.id, sample.gameTime, sample.breakdown, config)
         val published = LossCache.snapshot(sample.id)
-        if (observing && published != null) {
-            log.debug("network", "network.scan", PlaytestLog.Context.server(sample.id.dimension, sample.gameTime),
-                "published", LossObservation.scanReason(previous, published, force)) {
-                PlaytestLog.fields("network_pos_long", sample.id.canonicalPosLong,
-                    "before_su", previous?.lossSu ?: "UNKNOWN", "after_su", published.lossSu,
-                    "rpm", sample.breakdown.rpm, "components", sample.breakdown.components.size,
-                    "scans", LossCache.scanCount(), "cache_hits", LossCache.cacheHitCount())
-            }
-        }
+        // Give the focused sibling first claim on this scan's shared token.
         if (published != null && log.traceEnabled("network")) {
             val pos = net.minecraft.core.BlockPos.of(sample.id.canonicalPosLong)
             log.trace("network", "network.scan.focus", PlaytestLog.Context("server", sample.id.dimension,
@@ -91,6 +84,15 @@ object NetworkRuntimeBridge {
                 PlaytestLog.fields("loss_su", published.lossSu, "rpm", sample.breakdown.rpm,
                     "shafts", sample.breakdown.shaftBlocks, "cogwheels", sample.breakdown.cogwheels,
                     "gearboxes", sample.breakdown.gearboxes, "belts", sample.breakdown.beltSegments)
+            }
+        }
+        if (observing && published != null) {
+            log.debug("network", "network.scan", PlaytestLog.Context.server(sample.id.dimension, sample.gameTime),
+                "published", LossObservation.scanReason(previous, published, force)) {
+                PlaytestLog.fields("network_pos_long", sample.id.canonicalPosLong,
+                    "before_su", previous?.lossSu ?: "UNKNOWN", "after_su", published.lossSu,
+                    "rpm", sample.breakdown.rpm, "components", sample.breakdown.components.size,
+                    "scans", LossCache.scanCount(), "cache_hits", LossCache.cacheHitCount())
             }
         }
         return published
@@ -138,14 +140,7 @@ object NetworkRuntimeBridge {
         val members = networkMembers(network)
         if (members.isEmpty()) return null
 
-        val canonicalPos = members.asSequence()
-            .map { it.blockPos.asLong() }
-            .minOrNull() ?: return null
-
-        val dimension = members.asSequence()
-            .mapNotNull { it.level?.dimension()?.location()?.toString() }
-            .firstOrNull() ?: "minecraft:overworld"
-
+        val selection = NetworkIdentityAccumulator()
         var gameTime = 0L
         var sampleLevel: net.minecraft.world.level.Level? = null
         var maxRpm = 0f
@@ -155,17 +150,18 @@ object NetworkRuntimeBridge {
             // Create's getActualStressOf uses theoretical speed, including stalled networks.
             val rpm = member.theoreticalSpeed
             member.level?.let { level ->
+                selection.add(level.dimension().location().toString(), member.blockPos.asLong(), level)
                 if (sampleLevel == null) sampleLevel = level
                 gameTime = maxOf(gameTime, level.gameTime)
                 val kind = blockKind(level.getBlockState(member.blockPos), includeEncased)
                 countTransmissionBlock(kind, rpm, tally)
+                if (rpm.isFinite()) maxRpm = maxOf(maxRpm, abs(rpm))
             }
-            if (rpm.isFinite()) maxRpm = maxOf(maxRpm, abs(rpm))
         }
 
         val level = sampleLevel ?: return null
         return NetworkSample(
-            id = NetworkId(dimension, canonicalPos, level),
+            id = selection.id() ?: return null,
             gameTime = gameTime,
             breakdown = tally.toBreakdown(maxRpm),
             level = level
@@ -176,13 +172,30 @@ object NetworkRuntimeBridge {
         network.members.keys + network.sources.keys
 
     internal fun selectNetworkId(members: Collection<NetworkMemberIdentity>): NetworkId? {
-        val canonicalPos = members.minOfOrNull(NetworkMemberIdentity::blockPos) ?: return null
-        val dimension = members.firstNotNullOfOrNull(NetworkMemberIdentity::dimension)
-            ?: "minecraft:overworld"
-        return NetworkId(dimension, canonicalPos)
+        val selection = NetworkIdentityAccumulator()
+        members.forEach { selection.add(it.dimension, it.blockPos) }
+        return selection.id()
     }
 
     internal data class NetworkMemberIdentity(val dimension: String?, val blockPos: Long)
+
+    private class NetworkIdentityAccumulator {
+        private var dimension: String? = null
+        private var scope: Any? = null
+        private var min = Long.MAX_VALUE
+        private var mixed = false
+
+        fun add(dimension: String?, pos: Long, scope: Any? = null) {
+            if (dimension == null) return // Detached members cannot establish a world or cache key.
+            if (this.dimension == null) {
+                this.dimension = dimension
+                this.scope = scope
+            } else if (this.dimension != dimension || this.scope !== scope) mixed = true
+            min = minOf(min, pos)
+        }
+
+        fun id(): NetworkId? = dimension?.takeUnless { mixed }?.let { NetworkId(it, min, scope) }
+    }
 
     private fun countTransmissionBlock(kind: TransmissionBlockKind?, rpm: Float, tally: BreakdownTally) {
         when (kind) {
@@ -245,18 +258,6 @@ object NetworkRuntimeBridge {
         )
     }
 
-    private fun TransmissionBreakdown.count(kind: TransmissionBlockKind): Int {
-        return when (kind) {
-            TransmissionBlockKind.SHAFT -> shaftBlocks
-            TransmissionBlockKind.ENCASED_SHAFT -> encasedShaftBlocks
-            TransmissionBlockKind.COGWHEEL -> cogwheels
-            TransmissionBlockKind.LARGE_COGWHEEL -> largeCogwheels
-            TransmissionBlockKind.GEARBOX -> gearboxes
-            TransmissionBlockKind.BELT -> beltSegments
-            TransmissionBlockKind.CHAIN_DRIVE -> chainDrives
-        }
-    }
-
     private enum class TransmissionBlockKind(private val singularLabel: String, private val pluralLabel: String) {
         SHAFT("shaft", "shafts"),
         ENCASED_SHAFT("encased shaft", "encased shafts"),
@@ -266,6 +267,10 @@ object NetworkRuntimeBridge {
         BELT("belt segment", "belt segments"),
         CHAIN_DRIVE("chain drive", "chain drives");
 
-        fun label(count: Int): String = if (count == 1) singularLabel else pluralLabel
+        fun label(count: Int): Component {
+            val form = if (count == 1) "one" else "many"
+            return Component.translatableWithFallback("tooltip.transmission_losses.kind.${name.lowercase()}.$form",
+                if (count == 1) singularLabel else pluralLabel)
+        }
     }
 }

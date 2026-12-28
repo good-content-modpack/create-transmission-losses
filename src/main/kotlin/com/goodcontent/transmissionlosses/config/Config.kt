@@ -47,7 +47,7 @@ object TransmissionLossConfig {
         builder.push("general")
         enabled = builder.comment("Master switch for applying transmission loss.").define("enabled", true)
         recalcCooldownTicks = builder
-            .comment("Minimum ticks before recomputing a dirty network.")
+            .comment("Reserved for non-immediate invalidation. Live topology and speed changes recalculate immediately.")
             .defineInRange("recalcCooldownTicks", DEFAULT_RECALC_COOLDOWN_TICKS, 1, 1200)
         includeEncasedShafts = builder
             .comment("Whether encased shafts contribute loss separately from plain shafts.")
@@ -116,12 +116,11 @@ object TransmissionLossConfig {
 
     enum class SpeedMode { NONE, LINEAR, QUADRATIC }
 
-    internal fun <T> valueOrDefault(readValue: () -> T, defaultValue: T): T {
-        return runCatching(readValue).getOrDefault(defaultValue)
-    }
+    internal fun <T> valueOrDefault(loaded: Boolean, readValue: () -> T, defaultValue: T): T =
+        if (loaded) readValue() else defaultValue
 
     internal fun <T> valueOrDefault(value: ForgeConfigSpec.ConfigValue<T>?, defaultValue: T): T {
         if (value == null) return defaultValue
-        return valueOrDefault({ value.get() }, defaultValue)
+        return valueOrDefault(spec.isLoaded, value::get, defaultValue)
     }
 }

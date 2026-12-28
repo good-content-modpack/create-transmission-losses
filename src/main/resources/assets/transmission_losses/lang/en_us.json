@@ -1,0 +1,19 @@
+{
+  "tooltip.transmission_losses.estimate": "transmission loss (local estimate)",
+  "tooltip.transmission_losses.individual": "from transmission loss",
+  "tooltip.transmission_losses.network": "across %1$s %2$s on network",
+  "tooltip.transmission_losses.kind.shaft.one": "shaft",
+  "tooltip.transmission_losses.kind.shaft.many": "shafts",
+  "tooltip.transmission_losses.kind.encased_shaft.one": "encased shaft",
+  "tooltip.transmission_losses.kind.encased_shaft.many": "encased shafts",
+  "tooltip.transmission_losses.kind.cogwheel.one": "cogwheel",
+  "tooltip.transmission_losses.kind.cogwheel.many": "cogwheels",
+  "tooltip.transmission_losses.kind.large_cogwheel.one": "large cogwheel",
+  "tooltip.transmission_losses.kind.large_cogwheel.many": "large cogwheels",
+  "tooltip.transmission_losses.kind.gearbox.one": "gearbox",
+  "tooltip.transmission_losses.kind.gearbox.many": "gearboxes",
+  "tooltip.transmission_losses.kind.belt.one": "belt segment",
+  "tooltip.transmission_losses.kind.belt.many": "belt segments",
+  "tooltip.transmission_losses.kind.chain_drive.one": "chain drive",
+  "tooltip.transmission_losses.kind.chain_drive.many": "chain drives"
+}

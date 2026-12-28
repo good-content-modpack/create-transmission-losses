@@ -38,16 +38,19 @@ abstract class OverlayMixin {
             .translate("generic.unit.stress")
             .style(ChatFormatting.AQUA)
             .space()
-            .text(ChatFormatting.DARK_GRAY, if (level.isClientSide) "transmission loss (local estimate)" else "from transmission loss")
+            .add((if (level.isClientSide)
+                Component.translatableWithFallback("tooltip.transmission_losses.estimate", "transmission loss (local estimate)")
+            else Component.translatableWithFallback("tooltip.transmission_losses.individual", "from transmission loss"))
+                .withStyle(ChatFormatting.DARK_GRAY))
             .forGoggles(tooltip, 1)
 
-        // A client's common config and local estimate do not establish the server's effective network price.
-        if (!level.isClientSide) {
-            CreateLang.number(summary.networkTypeLoss)
+        // A missing process-local binding is not evidence about the rest of the network.
+        summary.network?.let { network ->
+            CreateLang.number(network.su)
                 .translate("generic.unit.stress")
                 .style(ChatFormatting.AQUA)
                 .space()
-                .text(ChatFormatting.DARK_GRAY, "across ${summary.networkTypeCount} ${summary.networkTypeLabel} on network")
+                .add(NetworkRuntimeBridge.networkDetail(network).copy().withStyle(ChatFormatting.DARK_GRAY))
                 .forGoggles(tooltip, 1)
         }
 

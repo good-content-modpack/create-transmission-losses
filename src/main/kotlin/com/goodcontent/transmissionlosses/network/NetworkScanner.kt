@@ -13,15 +13,7 @@ object NetworkScanner {
                 computeTypeLoss(1, component.kind.baseCost(config), component.rpm, config)
             }
         }
-        val base = breakdown.shaftBlocks * config.shaft +
-            breakdown.encasedShaftBlocks * config.encasedShaft +
-            breakdown.cogwheels * config.cogwheel +
-            breakdown.largeCogwheels * config.largeCogwheel +
-            breakdown.gearboxes * config.gearbox +
-            breakdown.beltSegments * config.beltSegment +
-            breakdown.beltPulleys * config.beltPulley +
-            breakdown.chainDrives * config.chainDrive
-        return computeTypeLoss(1, base, breakdown.rpm, config)
+        return TransmissionComponentKind.entries.sumOf { countLoss(breakdown, it, config) }
     }
 
     fun computeTypeLoss(count: Int, baseCost: Double, rpm: Float, config: ConfigFingerprint = configFingerprint()): Double {
@@ -31,8 +23,15 @@ object NetworkScanner {
 
     fun computeComponentLoss(breakdown: TransmissionBreakdown, kind: TransmissionComponentKind,
                              config: ConfigFingerprint = configFingerprint()): Double =
-        breakdown.components.asSequence().filter { it.kind == kind }
+        if (breakdown.components.isEmpty()) countLoss(breakdown, kind, config)
+        else breakdown.components.asSequence().filter { it.kind == kind }
             .sumOf { component -> computeTypeLoss(1, kind.baseCost(config), component.rpm, config) }
+
+    private fun countLoss(breakdown: TransmissionBreakdown, kind: TransmissionComponentKind, config: ConfigFingerprint): Double {
+        val term = computeTypeLoss(breakdown.count(kind), kind.baseCost(config), breakdown.rpm, config)
+        return if (kind == TransmissionComponentKind.BELT)
+            term + computeTypeLoss(breakdown.beltPulleys, config.beltPulley, breakdown.rpm, config) else term
+    }
 }
 
 enum class TransmissionComponentKind {
@@ -68,4 +67,14 @@ data class TransmissionBreakdown(
     val chainDrives: Int = 0,
     val rpm: Float = 0f,
     val components: List<TransmissionComponent> = emptyList()
-)
+) {
+    internal fun count(kind: TransmissionComponentKind): Int = when (kind) {
+        TransmissionComponentKind.SHAFT -> shaftBlocks
+        TransmissionComponentKind.ENCASED_SHAFT -> encasedShaftBlocks
+        TransmissionComponentKind.COGWHEEL -> cogwheels
+        TransmissionComponentKind.LARGE_COGWHEEL -> largeCogwheels
+        TransmissionComponentKind.GEARBOX -> gearboxes
+        TransmissionComponentKind.BELT -> beltSegments
+        TransmissionComponentKind.CHAIN_DRIVE -> chainDrives
+    }
+}

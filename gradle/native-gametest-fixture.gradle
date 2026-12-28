@@ -25,29 +25,44 @@ def verifyNativeDiagnostics = { String text ->
     if (failures) throw new GradleException('Native ERROR/FATAL requires diagnosis: ' + failures.join('\n'))
 }
 def verifyNativeCompletion = { String text, int expected ->
-    if (!text.contains('Started game test server') || !text.contains('Game test server shutting down'))
-        throw new GradleException('Missing actual native server startup/shutdown proof')
-    def completed = (text =~ /(?m)^.*?=+ (\d+) GAME TESTS COMPLETE =+.*$/).collect { it[1].toInteger() }
-    def passed = (text =~ /(?m)^.*?All (\d+) required tests passed.*$/).collect { it[1].toInteger() }
-    if (expected > 0 && (completed != [expected] || passed != [expected]))
-        throw new GradleException("Incomplete native population: expected=${expected}, complete=${completed}, passed=${passed}")
-    if (expected == 0 && (completed.any { it != 0 } || passed.any { it != 0 }))
-        throw new GradleException('Startup-only smoke unexpectedly ran an unreviewed test population')
+    def lifecycle = []
+    text.eachLine { line ->
+        def header = (line =~ /^\[(?:\d{2}[A-Za-z]{3}\d{4} )?\d{2}:\d{2}:\d{2}(?:\.\d{3})?\] \[Server thread\/INFO\] \[(?:minecraft\/GameTestServer|net\.minecraft\.gametest\.framework\.GameTestServer\/)\]: (.*)$/)
+        if (!header.matches()) return
+        def message = header.group(1)
+        if (message == 'Started game test server') lifecycle.add('start')
+        if (message == 'Game test server shutting down') lifecycle.add('stop')
+        def completed = (message =~ /^=+ (\d+) GAME TESTS COMPLETE =+$/)
+        if (completed.matches()) lifecycle.add('complete:' + completed.group(1))
+        def passed = (message =~ /^All (\d+) required tests passed :\)$/)
+        if (passed.matches()) lifecycle.add('pass:' + passed.group(1))
+    }
+    if (lifecycle != ['start', "complete:${expected}".toString(), "pass:${expected}".toString(), 'stop'] &&
+        !(expected == 0 && lifecycle == ['start', 'stop']))
+        throw new GradleException("Expected one ordered native run with ${expected} tests, found ${lifecycle}")
+}
+def claimNativeFixture = { File directory, String receipt ->
+    if (['world', 'logs/latest.log', 'logs/debug.log', 'source-fixture.json'].any {
+        java.nio.file.Files.exists(new File(directory, it).toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+    }) throw new GradleException('Refusing reused native fixture: ' + directory)
+    java.nio.file.Files.createDirectories(directory.toPath())
+    try {
+        java.nio.file.Files.writeString(new File(directory, 'source-fixture.json').toPath(), receipt,
+            java.nio.file.StandardOpenOption.CREATE_NEW)
+    } catch (java.nio.file.FileAlreadyExistsException collision) {
+        throw new GradleException('Native fixture already claimed: ' + directory, collision)
+    }
 }
 
 tasks.matching { it.name == 'runGameTestServer' }.configureEach {
     doFirst {
         // JavaExec.workingDir is populated later by ForgeGradle; it is NOT authoritative here.
         def directory = configuredNativeDirectory()
-        if (new File(directory, 'world').exists() || new File(directory, 'logs/latest.log').exists() ||
-                new File(directory, 'source-fixture.json').exists())
-            throw new GradleException('Refusing reused native fixture: ' + directory)
-        directory.mkdirs()
-        new File(directory, 'source-fixture.json').text = groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
+        claimNativeFixture(directory, groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson([
             working_directory: directory.absolutePath, expected_native_tests: expectedNativeTests,
             mode: expectedNativeTests == 0 ? 'dedicated_startup_smoke' : 'authored_gametests',
-            old_world_absent: true, old_latest_log_absent: true
-        ])) + '\n'
+            old_world_absent: true, old_latest_log_absent: true, old_debug_log_absent: true
+        ])) + '\n')
         prepareNativeProperties(new File(directory, 'server.properties'))
         copy {
             from([file('src/main/resources/gameteststructures'), file('src/gameteststructures'), file('gameteststructures')].findAll { it.isDirectory() })
@@ -86,17 +101,33 @@ tasks.register('verifyNativeGameTestFixtureGuard') {
             try { verifyNativeDiagnostics(invalid) } catch (GradleException expected) { rejected = true }
             if (!rejected) throw new GradleException('Diagnostic guard accepted synthetic failure')
         }
-        def lifecycle = 'Started game test server\nGame test server shutting down\n'
-        def success = lifecycle + '========= 3 GAME TESTS COMPLETE =========\nAll 3 required tests passed :)\n'
+        def line = { message -> '[00:00:00] [Server thread/INFO] [minecraft/GameTestServer]: ' + message + '\n' }
+        def start = line('Started game test server'), stop = line('Game test server shutting down')
+        def summary = line('========= 3 GAME TESTS COMPLETE =========') + line('All 3 required tests passed :)')
+        def success = start + summary + stop
         verifyNativeCompletion(success, 3)
-        verifyNativeCompletion(lifecycle, 0)
-        [[success, 2], [lifecycle, 3], [success + success, 3], ['', 0],
+        verifyNativeCompletion(start + stop, 0)
+        [[success, 2], [start + stop, 3], [success + success, 3], ['', 0],
+         [success + start, 3], [start + stop + summary, 3], [start + stop + start + summary + stop, 3],
          [success.replace('All 3 required tests passed :)', 'Some required tests failed'), 3]].each { invalid ->
             boolean rejected = false
             try { verifyNativeCompletion(invalid[0], invalid[1]) } catch (GradleException expected) { rejected = true }
             if (!rejected) throw new GradleException('Native population guard accepted incomplete/stale/duplicate proof')
         }
-        logger.lifecycle('Native fixture guard: absent/defaults + preserve-existing + ERROR/FATAL + native-count negative controls PASS')
+        def claimDirectory = new File(properties.parentFile, 'claim')
+        def pool = java.util.concurrent.Executors.newFixedThreadPool(2)
+        try {
+            def contenders = ['first', 'second'].collect { token ->
+                pool.submit({
+                    try { claimNativeFixture(claimDirectory, token); return token }
+                    catch (GradleException expected) { return null }
+                } as java.util.concurrent.Callable)
+            }
+            def accepted = contenders.collect { it.get(10, java.util.concurrent.TimeUnit.SECONDS) }.findAll { it != null }
+            if (accepted.size() != 1 || new File(claimDirectory, 'source-fixture.json').text != accepted[0])
+                throw new GradleException('Racing native fixture claims did not preserve one owner')
+        } finally { pool.shutdownNow() }
+        logger.lifecycle('Native fixture guard: absent/defaults + preserve-existing + ERROR/FATAL + native-count and claim controls PASS')
     }
 }
 tasks.matching { it.name == 'verifyFast' }.configureEach { dependsOn('verifyNativeGameTestFixtureGuard') }

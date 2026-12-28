@@ -2,6 +2,8 @@ package com.goodcontent.transmissionlosses.config
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertSame
 
 class TransmissionLossConfigTest {
     @Test
@@ -29,10 +31,14 @@ class TransmissionLossConfigTest {
     }
 
     @Test
-    fun fallsBackToDefaultWhenConfigValueAccessThrows() {
-        val throwingReader: () -> String = { throw IllegalStateException("boom") }
-
-        assertEquals("disabled", TransmissionLossConfig.valueOrDefault(throwingReader, "disabled"))
+    fun fallsBackOnlyBeforeTheConfigIsLoadedAndPropagatesUnexpectedFailures() {
+        val failure = IllegalStateException("unexpected read failure")
+        val throwingReader: () -> String = { throw failure }
+        assertEquals("disabled", TransmissionLossConfig.valueOrDefault(false, throwingReader, "disabled"))
+        assertEquals("configured", TransmissionLossConfig.valueOrDefault(true, { "configured" }, "disabled"))
+        assertSame(failure, assertFailsWith<IllegalStateException> {
+            TransmissionLossConfig.valueOrDefault(true, throwingReader, "disabled")
+        })
     }
 
 }
