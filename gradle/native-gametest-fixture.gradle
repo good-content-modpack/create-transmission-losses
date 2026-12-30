@@ -1,7 +1,11 @@
 // Reviewed authored native population; update with actual test additions/removals.
-def expectedNativeTests = 2
+def expectedNativeTests = 3
 
 def nativeRun = minecraft.runs.getByName('gameTestServer')
+// The spawn readiness witness belongs to this native run, not the runtime mod.
+def witness = sourceSets.create('gametest')
+witness.compileClasspath += sourceSets.main.compileClasspath
+nativeRun.mods.getByName(project.property('mod_id')).source(witness)
 def fixtureRoot = layout.buildDirectory.dir('gametest').get().asFile.canonicalFile
 def withinFixtureRoot = { File directory -> directory.canonicalPath.startsWith(fixtureRoot.path + File.separator) }
 // Keep an existing per-invocation evidence RunConfig (anchors); otherwise separate native
@@ -27,9 +31,12 @@ def verifyNativeDiagnostics = { String text ->
 def verifyNativeCompletion = { String text, int expected ->
     def lifecycle = []
     text.eachLine { line ->
-        def header = (line =~ /^\[(?:\d{2}[A-Za-z]{3}\d{4} )?\d{2}:\d{2}:\d{2}(?:\.\d{3})?\] \[Server thread\/INFO\] \[(?:minecraft\/GameTestServer|net\.minecraft\.gametest\.framework\.GameTestServer\/)\]: (.*)$/)
+        def header = (line =~ /^\[(?:\d{2}[A-Za-z]{3}\d{4} )?\d{2}:\d{2}:\d{2}(?:\.\d{3})?\] \[Server thread\/INFO\] \[([^\]]+)\]: (.*)$/)
         if (!header.matches()) return
-        def message = header.group(1)
+        def loggerName = header.group(1), message = header.group(2)
+        if (loggerName in ['minecraft/MinecraftServer', 'net.minecraft.server.MinecraftServer/'] &&
+            message == 'ThreadedAnvilChunkStorage: All dimensions are saved') lifecycle.add('saved')
+        if (!(loggerName in ['minecraft/GameTestServer', 'net.minecraft.gametest.framework.GameTestServer/'])) return
         if (message == 'Started game test server') lifecycle.add('start')
         if (message == 'Game test server shutting down') lifecycle.add('stop')
         def completed = (message =~ /^=+ (\d+) GAME TESTS COMPLETE =+$/)
@@ -37,7 +44,7 @@ def verifyNativeCompletion = { String text, int expected ->
         def passed = (message =~ /^All (\d+) required tests passed :\)$/)
         if (passed.matches()) lifecycle.add('pass:' + passed.group(1))
     }
-    if (lifecycle != ['start', "complete:${expected}".toString(), "pass:${expected}".toString(), 'stop'] &&
+    if (lifecycle != ['start', "complete:${expected}".toString(), "pass:${expected}".toString(), 'saved', 'stop'] &&
         !(expected == 0 && lifecycle == ['start', 'stop']))
         throw new GradleException("Expected one ordered native run with ${expected} tests, found ${lifecycle}")
 }
@@ -55,6 +62,7 @@ def claimNativeFixture = { File directory, String receipt ->
 }
 
 tasks.matching { it.name == 'runGameTestServer' }.configureEach {
+    dependsOn(witness.classesTaskName)
     doFirst {
         // JavaExec.workingDir is populated later by ForgeGradle; it is NOT authoritative here.
         def directory = configuredNativeDirectory()
@@ -104,11 +112,13 @@ tasks.register('verifyNativeGameTestFixtureGuard') {
         def line = { message -> '[00:00:00] [Server thread/INFO] [minecraft/GameTestServer]: ' + message + '\n' }
         def start = line('Started game test server'), stop = line('Game test server shutting down')
         def summary = line('========= 3 GAME TESTS COMPLETE =========') + line('All 3 required tests passed :)')
-        def success = start + summary + stop
+        def saved = '[00:00:00] [Server thread/INFO] [minecraft/MinecraftServer]: ThreadedAnvilChunkStorage: All dimensions are saved\n'
+        def success = start + summary + saved + stop
         verifyNativeCompletion(success, 3)
         verifyNativeCompletion(start + stop, 0)
         [[success, 2], [start + stop, 3], [success + success, 3], ['', 0],
-         [success + start, 3], [start + stop + summary, 3], [start + stop + start + summary + stop, 3],
+         [success + start, 3], [start + stop + summary, 3], [start + stop + start + summary + saved + stop, 3],
+         [start + summary + stop, 3], [start + saved + summary + stop, 3], [success + saved, 3],
          [success.replace('All 3 required tests passed :)', 'Some required tests failed'), 3]].each { invalid ->
             boolean rejected = false
             try { verifyNativeCompletion(invalid[0], invalid[1]) } catch (GradleException expected) { rejected = true }
