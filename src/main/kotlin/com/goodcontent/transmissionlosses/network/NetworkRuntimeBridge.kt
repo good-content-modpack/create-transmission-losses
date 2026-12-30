@@ -63,6 +63,35 @@ object NetworkRuntimeBridge {
         return selection.id()
     }
 
+    // Native stress (including dynamic motors and clutches) can change without
+    // topology or RPM changes. Never reuse a cached drag sample for branch loads.
+    private val processingBlocks = setOf("mechanical_press", "mechanical_mixer", "mechanical_saw",
+        "mechanical_drill", "millstone", "crushing_wheel", "deployer", "mechanical_crafter")
+
+    fun loadedLoss(network: KineticNetwork, base: Float, unloadedCapacity: Float): Double {
+        if (base <= 0f || network.members.isEmpty()) return 0.0
+        val members = network.members.keys.toList()
+        val positions = HashMap<Long, Int>(members.size)
+        members.forEachIndexed { i, be -> positions[be.blockPos.asLong()] = i }
+        val nodes = members.map { be ->
+            val parent = be.source?.let { positions[it.asLong()] } ?: -1
+            val gap = if (parent < 0) 0 else {
+                val distance = kotlin.math.sqrt(be.blockPos.distSqr(members[parent].blockPos))
+                (kotlin.math.round(distance).toInt() - 1).coerceAtLeast(0)
+            }
+            val stress = network.getActualStressOf(be).toDouble()
+            val key = if (stress > 0) ForgeRegistries.BLOCKS.getKey(be.blockState.block) else null
+            DriveLoad.Node(parent, gap, be.theoreticalSpeed, stress,
+                if (be in network.sources) network.getActualCapacityOf(be).toDouble() else 0.0,
+                key?.namespace == "create" && key.path in processingBlocks)
+        }
+        val result = DriveLoad.solve(nodes)
+        if (!result.limited) return result.extra
+        // Trip Create's normal overstress protection without destroying blocks.
+        val available = unloadedCapacity + network.sources.keys.sumOf { network.getActualCapacityOf(it).toDouble() }
+        return maxOf(result.extra, available * 1.001 + 1 - base)
+    }
+
     fun refreshLoss(network: KineticNetwork, force: Boolean = false): CachedLoss? {
         val config = configFingerprint()
         cachedLoss(network, force, config)?.let { return it }
@@ -111,8 +140,14 @@ object NetworkRuntimeBridge {
         }
     }
 
-    fun refreshLossFromBlockEntity(blockEntity: KineticBlockEntity, force: Boolean = false): CachedLoss? =
-        refreshLoss(blockEntity.getOrCreateNetwork(), force)
+    fun refreshLossFromBlockEntity(blockEntity: KineticBlockEntity, force: Boolean = false): CachedLoss? {
+        if (!blockEntity.hasNetwork()) return null
+        val network = blockEntity.getOrCreateNetwork()
+        val drag = refreshLoss(network, force) ?: return null
+        if (!drag.configFingerprint.enabled) return drag
+        val base = network.members.keys.sumOf { network.getActualStressOf(it).toDouble() }
+        return drag.copy(lossSu = drag.lossSu + loadedLoss(network, base.toFloat(), 0f))
+    }
 
     fun invalidateTopology(network: KineticNetwork) {
         bindings.remove(network)?.let { LossCache.evict(it.id) }
@@ -220,7 +255,7 @@ object NetworkRuntimeBridge {
             key.path == "cogwheel" || key.path.endsWith("_cogwheel") -> TransmissionBlockKind.COGWHEEL
             key.path == "belt" -> TransmissionBlockKind.BELT
             key.path.contains("encased_shaft") && includeEncased -> TransmissionBlockKind.ENCASED_SHAFT
-            key.path.contains("chain_drive") || key.path.contains("chain_gearshift") -> TransmissionBlockKind.CHAIN_DRIVE
+            key.path == "chain_conveyor" || key.path.contains("chain_drive") || key.path.contains("chain_gearshift") -> TransmissionBlockKind.CHAIN_DRIVE
             key.path == "shaft" || key.path.endsWith("_shaft") -> TransmissionBlockKind.SHAFT
             else -> null
         }

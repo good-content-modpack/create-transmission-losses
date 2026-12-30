@@ -41,6 +41,25 @@ object TransmissionLossGameTests {
             com.goodcontent.transmissionlosses.network.NetworkRuntimeBridge.invalidateTopology(network)
             helper.assertTrue(network.calculateStress() == actual, "Invalidated hook must recalculate the same loss")
             helper.assertTrue(com.goodcontent.transmissionlosses.network.LossCache.scanCount() == before + 2, "Invalidated calculation must complete another scan")
+
+            // Real Create member/source fields, synthetic downstream workload.
+            val chain = (0..2).map { offset ->
+                val at = pos.east(offset)
+                if (offset > 0) helper.setBlock(at, com.simibubi.create.AllBlocks.SHAFT.defaultState)
+                (helper.getBlockEntity(at) as com.simibubi.create.content.kinetics.base.KineticBlockEntity).also {
+                    it.setSpeed(32f)
+                    if (offset > 0) it.source = helper.absolutePos(at.west())
+                    network.members[it] = 0f
+                }
+            }
+            com.goodcontent.transmissionlosses.network.NetworkRuntimeBridge.invalidateTopology(network)
+            val idle = network.calculateStress()
+            network.members[chain.last()] = 32f
+            val loaded = network.calculateStress()
+            helper.assertTrue(loaded > idle + 1028f && loaded < idle + 1029f,
+                "One loaded stage should cost just over 4 SU at 1024 SU throughput: $loaded")
+            network.members[chain.last()] = 0f
+            helper.assertTrue(network.calculateStress() == idle, "Removing work must immediately release load losses")
         } finally {
             com.goodcontent.transmissionlosses.network.NetworkRuntimeBridge.invalidateTopology(network)
         }

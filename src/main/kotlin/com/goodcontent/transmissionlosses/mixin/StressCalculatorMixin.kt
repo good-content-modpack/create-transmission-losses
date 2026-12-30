@@ -18,6 +18,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable
 abstract class StressCalculatorMixin {
     @Shadow private var currentCapacity: Float = 0f
     @Shadow private var currentStress: Float = 0f
+    @Shadow private var unloadedMembers: Int = 0
+    @Shadow private var unloadedStress: Float = 0f
+    @Shadow private var unloadedCapacity: Float = 0f
+
+    // Create saves the committed total but subtracts only native per-member
+    // stress on addSilently. Never carry the previous session's losses forward.
+    @Inject(method = ["calculateStress"], at = [At("HEAD")])
+    private fun clearRestoredLoss(cir: CallbackInfoReturnable<Float>) {
+        if (unloadedMembers == 0) unloadedStress = 0f
+    }
+
+    @Inject(method = ["updateCapacityFor"], at = [At("TAIL")])
+    private fun refreshBranchSupply(ci: CallbackInfo) {
+        (this as KineticNetwork).updateStress()
+    }
     @Unique private var sampledBaseStress: Float = Float.NaN
     @Unique private var sampledLoss: Float = 0f
     @Unique private var committingBaseStress: Float = Float.NaN
@@ -29,7 +44,9 @@ abstract class StressCalculatorMixin {
     private fun appendNetworkLoss(cir: CallbackInfoReturnable<Float>) {
         val cached = NetworkRuntimeBridge.refreshLoss(this as KineticNetwork)
         sampledBaseStress = cir.returnValue
-        val proposed = cached?.lossSu?.toFloat() ?: 0f
+        val proposed = if (cached?.configFingerprint?.enabled == true)
+            (cached.lossSu + NetworkRuntimeBridge.loadedLoss(this as KineticNetwork, sampledBaseStress, unloadedCapacity)).toFloat()
+        else 0f
         sampledLoss = proposed.takeIf { it.isFinite() && it >= 0 && (sampledBaseStress + it).isFinite() } ?: 0f
         if (sampledLoss > 0) cir.returnValue = sampledBaseStress + sampledLoss
     }

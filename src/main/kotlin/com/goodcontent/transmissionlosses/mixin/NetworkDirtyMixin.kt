@@ -11,7 +11,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo
 @Pseudo
 @Mixin(targets = ["com.simibubi.create.content.kinetics.KineticNetwork"], remap = false)
 abstract class NetworkDirtyMixin {
-    @Inject(method = ["add"], at = [At("TAIL")], require = 0, remap = false)
+    @Inject(method = ["add", "addSilently"], at = [At("HEAD")], remap = false)
     private fun onNodeAdded(ci: CallbackInfo) {
         markDirty()
     }
